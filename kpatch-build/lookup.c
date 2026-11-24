@@ -68,6 +68,18 @@ struct lookup_table {
 #define for_each_exp_symbol(ndx, iter, table) \
 	for (ndx = 0, iter = table->exp_syms; ndx < table->exp_nr; ndx++, iter++)
 
+static bool is_notrim_sym(const char *name)
+{
+	const char *p;
+
+	if (!strncmp(name, "__notrim", 8) &&
+	    (name[8] == '\0' || name[8] == '.'))
+		return true;
+
+	p = strstr(name, ".__notrim");
+	return p && (p[9] == '\0' || p[9] == '.');
+}
+
 static bool maybe_discarded_sym(const char *name)
 {
 	if (!name)
@@ -90,6 +102,7 @@ static bool maybe_discarded_sym(const char *name)
 	    !strncmp(name, "__gendwarfksyms_", 16) ||
 	    !strncmp(name, "__export_symbol_", 16) ||
 	    !strncmp(name, "__mod_device_table__", 20) ||
+	    is_notrim_sym(name) ||
 	    is_ubsan_sec(name))
 		return true;
 

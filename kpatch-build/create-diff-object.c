@@ -457,7 +457,8 @@ static bool is_special_static(struct symbol *sym)
 		return false;
 
 	if  (!strcmp(sym->sec->name, ".data.once") ||
-	     !strcmp(sym->sec->name, ".data..once"))
+	     !strcmp(sym->sec->name, ".data..once") ||
+	     !strcmp(sym->sec->name, ".no_trim_symbol"))
 		return true;
 
 	for (var_name = var_names; *var_name; var_name++) {
@@ -3077,6 +3078,8 @@ static void kpatch_mark_ignored_sections(struct kpatch_elf *kelf)
 	list_for_each_entry(sec, &kelf->sections, list) {
 		if (!strncmp(sec->name, ".discard", 8) ||
 		    !strncmp(sec->name, ".rela.discard", 13) ||
+		    !strcmp(sec->name, ".no_trim_symbol") ||
+		    !strcmp(sec->name, ".rela.no_trim_symbol") ||
 		    !strncmp(sec->name, ".llvm_addrsig", 13) ||
 		    !strncmp(sec->name, ".llvm.", 6))
 			sec->ignore = 1;
