@@ -1362,6 +1362,9 @@ declare -a MAKEVARS
 if [[ -n "$CONFIG_CC_IS_CLANG" ]]; then
 	MAKEVARS+=("CC=${KPATCH_CC_PREFIX}${CLANG}")
 	MAKEVARS+=("HOSTCC=clang")
+	if [[ -z "$CONFIG_AS_IS_LLVM" ]]; then
+		MAKEVARS+=("LLVM_IAS=0")
+	fi
 	if [[ -n "$CONFIG_LD_IS_LLD" && -n "$CONFIG_AS_IS_LLVM" ]] && command -v llvm-objcopy &>/dev/null; then
 		MAKEVARS+=("LLVM=${LLVM:-1}")
 	fi
