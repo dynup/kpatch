@@ -1053,7 +1053,7 @@ static void kpatch_correlate_section(struct section *sec_orig,
 		__kpatch_correlate_section(sec_orig->rela, sec_patched->rela);
 	}
 
-	if (sec_orig->secsym)
+	if (sec_orig->secsym && sec_patched->secsym)
 		kpatch_correlate_symbol(sec_orig->secsym, sec_patched->secsym);
 	if (sec_orig->sym)
 		kpatch_correlate_symbol(sec_orig->sym, sec_patched->sym);

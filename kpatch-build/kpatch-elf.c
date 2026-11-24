@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <err.h>
@@ -88,6 +89,46 @@ bool is_debug_section(struct section *sec)
 
 	return !strncmp(name, ".debug_", 7) ||
 	       !strncmp(name, ".eh_frame", 9);
+}
+
+static bool is_local_label(const struct kpatch_elf *kelf,
+			   const struct symbol *sym)
+{
+	if (!sym->sec || is_rela_section(sym->sec) ||
+	    sym->type != STT_NOTYPE || sym->bind != STB_LOCAL)
+		return false;
+
+	if (kelf->arch == LOONGARCH64)
+		return true;
+
+	/* Clang's integrated assembler can leave .Ltmp<N> labels in .symtab */
+	return !strncmp(sym->name, ".Ltmp", 5);
+}
+
+static struct symbol *find_or_create_secsym(struct kpatch_elf *kelf,
+					    struct section *sec)
+{
+	struct symbol *sym;
+
+	if (sec->secsym)
+		return sec->secsym;
+
+	sym = calloc(1, sizeof(*sym));
+	if (!sym)
+		ERROR("calloc");
+
+	INIT_LIST_HEAD(&sym->children);
+	sym->sec = sec;
+	sym->sym.st_info = GELF_ST_INFO(STB_LOCAL, STT_SECTION);
+	sym->type = STT_SECTION;
+	sym->bind = STB_LOCAL;
+	sym->name = sec->name;
+	sym->index = UINT_MAX;
+	/* Keep LOCAL symbols after index-0 UNDEF */
+	list_add(&sym->list, kelf->symbols.next);
+	sec->secsym = sym;
+
+	return sym;
 }
 
 struct section *find_section_by_index(struct list_head *list, unsigned int index)
@@ -354,18 +395,12 @@ static void kpatch_create_rela_list(struct kpatch_elf *kelf,
 				      rela->sym->name, rela->addend);
 		}
 
-		if (kelf->arch == LOONGARCH64) {
-			/*
-			 * LoongArch GCC creates local labels such as .LBB7266,
-			 * replace them with section symbols.
-			 */
-			if (rela->sym->sec && rela->sym->type == STT_NOTYPE &&
-			    rela->sym->bind == STB_LOCAL) {
-				log_debug("local label: %s -> ", rela->sym->name);
-				rela->addend += rela->sym->sym.st_value;
-				rela->sym = rela->sym->sec->secsym;
-				log_debug("section symbol: %s\n", rela->sym->name);
-			}
+		if (is_local_label(kelf, rela->sym)) {
+			/* Replace local labels (.LBB*, .Ltmp*) with section symbols */
+			log_debug("local label: %s -> ", rela->sym->name);
+			rela->addend += rela->sym->sym.st_value;
+			rela->sym = find_or_create_secsym(kelf, rela->sym->sec);
+			log_debug("section symbol: %s\n", rela->sym->name);
 		}
 
 
@@ -597,6 +632,7 @@ struct kpatch_elf *kpatch_elf_open(const char *name)
 	struct kpatch_elf *kelf;
 	struct section *relasec;
 	struct section *pfesec;
+	struct symbol *sym, *tmp;
 	GElf_Ehdr ehdr;
 
 	fd = open(name, O_RDONLY);
@@ -670,15 +706,11 @@ struct kpatch_elf *kpatch_elf_open(const char *name)
 		}
 	}
 
-	if (kelf->arch == LOONGARCH64) {
-		struct symbol *sym, *tmp;
-
-		/* Delete local labels created by LoongArch GCC */
-		list_for_each_entry_safe(sym, tmp, &kelf->symbols, list) {
-			if (sym->sec && !is_rela_section(sym->sec) &&
-			    sym->type == STT_NOTYPE &&
-			    sym->bind == STB_LOCAL)
-				list_del(&sym->list);
+	/* Delete local labels */
+	list_for_each_entry_safe(sym, tmp, &kelf->symbols, list) {
+		if (is_local_label(kelf, sym)) {
+			list_del(&sym->list);
+			free(sym);
 		}
 	}
 
