@@ -102,6 +102,7 @@ static bool maybe_discarded_sym(const char *name)
 	    !strncmp(name, "__gendwarfksyms_", 16) ||
 	    !strncmp(name, "__export_symbol_", 16) ||
 	    !strncmp(name, "__mod_device_table__", 20) ||
+	    !strncmp(name, "__pi_", 5) ||
 	    is_notrim_sym(name) ||
 	    is_ubsan_sec(name))
 		return true;
