@@ -44,6 +44,8 @@ _:
         distros: [RHEL-10.3-Nightly, RHEL-10.2-Nightly]
       rhel+epel-10-aarch64:
         distros: [RHEL-10.3-Nightly, RHEL-10.2-Nightly]
+      rhel+epel-10-x86_64:
+        distros: [RHEL-10.3-Nightly, RHEL-10.2-Nightly]
     skip_build: true
     manual_trigger: false
     tmt_plan: kpatch-integration-rhel/kernel$
