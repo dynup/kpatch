@@ -213,11 +213,6 @@
 
 /* arm64/include/asm/syscall_wrapper.h versions */
 
-#define SC_ARM64_REGS_TO_ARGS(x, ...)       \
-  __MAP(x,__SC_ARGS         \
-        ,,regs->regs[0],,regs->regs[1],,regs->regs[2] \
-        ,,regs->regs[3],,regs->regs[4],,regs->regs[5])
-
 #define __KPATCH_SYSCALL_DEFINEx(x, name, ...)           \
   asmlinkage long __arm64_sys##name(const struct pt_regs *regs);    \
   ALLOW_ERROR_INJECTION(__arm64_sys##name, ERRNO);      \
