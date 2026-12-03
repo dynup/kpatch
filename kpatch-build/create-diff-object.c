@@ -457,7 +457,8 @@ static bool is_special_static(struct symbol *sym)
 		return false;
 
 	if  (!strcmp(sym->sec->name, ".data.once") ||
-	     !strcmp(sym->sec->name, ".data..once"))
+	     !strcmp(sym->sec->name, ".data..once") ||
+	     !strcmp(sym->sec->name, ".no_trim_symbol"))
 		return true;
 
 	for (var_name = var_names; *var_name; var_name++) {
@@ -477,97 +478,6 @@ static bool is_special_static(struct symbol *sym)
 	}
 
 	return false;
-}
-
-static bool has_digit_tail(char *tail)
-{
-	if (*tail != '.')
-		return false;
-
-	while (isdigit(*++tail))
-		;
-
-	if (!*tail)
-		return true;
-
-	return false;
-}
-
-/*
- * Hack for __UNIQUE_ID().  The following should match:
- *
- *   __UNIQUE_ID_ddebug1131.186
- *   __UNIQUE_ID_ddebug1132.187
- */
-static int __kpatch_unique_id_strcmp(char *s1, char *s2)
-{
-	/* match '__UNIQUE_ID_ddebug' */
-	while (*s1 == *s2) {
-		if (!*s1)
-			return 0;
-		s1++;
-		s2++;
-	}
-
-	/* skip digits before '.' or EOL */
-	while (isdigit(*s1))
-		s1++;
-	while (isdigit(*s2))
-		s2++;
-
-	if ((!*s1 || has_digit_tail(s1)) &&
-	    (!*s2 || has_digit_tail(s2)))
-		return 0;
-
-	return 1;
-}
-
-/*
- * This is like strcmp, but for gcc-mangled symbols.  It skips the comparison
- * of any substring which consists of '.' followed by any number of digits.
- */
-static int kpatch_mangled_strcmp(char *s1, char *s2)
-{
-	/*
-	 * ELF string sections aren't mangled, though they look that way.  Just
-	 * compare them normally.
-	 */
-	if (strstr(s1, ".str1."))
-		return strcmp(s1, s2);
-
-	if (!strncmp(s1, "__UNIQUE_ID_", 12))
-		return __kpatch_unique_id_strcmp(s1, s2);
-
-	/*
-	 * With LLVM, dynamic debug unique id looks like
-	 *   <func_name>.__UNIQUE_ID_ddebug<number>.
-	 *
-	 * Use __kpatch_unique_id_strcmp to compare them.
-	 */
-	if (strstr(s1, "__UNIQUE_ID_ddebug"))
-		return __kpatch_unique_id_strcmp(s1, s2);
-
-	while (*s1 == *s2) {
-		if (!*s1)
-			return 0;
-		if (*s1 == '.' && isdigit(s1[1])) {
-			if (!isdigit(s2[1]))
-				return 1;
-			while (isdigit(*++s1))
-				;
-			while (isdigit(*++s2))
-				;
-		} else {
-			s1++;
-			s2++;
-		}
-	}
-
-	if ((!*s1 && has_digit_tail(s2)) ||
-	    (!*s2 && has_digit_tail(s1)))
-		return 0;
-
-	return 1;
 }
 
 static bool rela_equal(struct rela *rela1, struct rela *rela2)
@@ -1144,7 +1054,7 @@ static void kpatch_correlate_section(struct section *sec_orig,
 		__kpatch_correlate_section(sec_orig->rela, sec_patched->rela);
 	}
 
-	if (sec_orig->secsym)
+	if (sec_orig->secsym && sec_patched->secsym)
 		kpatch_correlate_symbol(sec_orig->secsym, sec_patched->secsym);
 	if (sec_orig->sym)
 		kpatch_correlate_symbol(sec_orig->sym, sec_patched->sym);
@@ -1399,7 +1309,8 @@ static bool kpatch_is_normal_static_local(struct symbol *sym)
 	if (sym->type != STT_OBJECT || sym->bind != STB_LOCAL)
 		return false;
 
-	if (!strncmp(sym->name, ".L", 2))
+	if (!strncmp(sym->name, ".L", 2) ||
+	    !strncmp(sym->name, ".compoundliteral", 16))
 		return false;
 
 	if (!strchr(sym->name, '.'))
@@ -3167,6 +3078,8 @@ static void kpatch_mark_ignored_sections(struct kpatch_elf *kelf)
 	list_for_each_entry(sec, &kelf->sections, list) {
 		if (!strncmp(sec->name, ".discard", 8) ||
 		    !strncmp(sec->name, ".rela.discard", 13) ||
+		    !strcmp(sec->name, ".no_trim_symbol") ||
+		    !strcmp(sec->name, ".rela.no_trim_symbol") ||
 		    !strncmp(sec->name, ".llvm_addrsig", 13) ||
 		    !strncmp(sec->name, ".llvm.", 6))
 			sec->ignore = 1;
@@ -3890,7 +3803,7 @@ static void kpatch_create_intermediate_sections(struct kpatch_elf *kelf,
 			ALLOC_LINK(rela2, &ksym_sec->rela->relas);
 			rela2->sym = strsym;
 			rela2->type = absolute_rela_type(kelf);
-			rela2->addend = offset_of_string(&kelf->strings, rela->sym->name);
+			rela2->addend = offset_of_string(&kelf->strings, symbol.name);
 			rela2->offset = (unsigned int)(index * sizeof(*ksyms) + \
 					offsetof(struct kpatch_symbol, name));
 
@@ -4169,14 +4082,13 @@ static void kpatch_create_ftrace_callsite_sections(struct kpatch_elf *kelf)
 				ERROR("malloc");
 			memcpy(newdata, sym->sec->data->d_buf, sym->sec->data->d_size);
 			sym->sec->data->d_buf = newdata;
-			insn = newdata;
+			insn = newdata + insn_offset;
 
 			/*
 			 * Replace the NOP with a call to fentry.  The fentry
 			 * rela symbol is already there, just need to change
 			 * the relocation type accordingly.
 			 */
-			insn = sym->sec->data->d_buf;
 			if (insn[0] != 0xf)
 				ERROR("%s: unexpected instruction at the start of the function", sym->name);
 			insn[0] = 0xe8;
