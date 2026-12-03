@@ -1824,6 +1824,17 @@ static void kpatch_replace_sections_syms(struct kpatch_elf *kelf)
 	log_debug("\n");
 }
 
+static bool kpatch_has_changed_ancestor(struct symbol *sym)
+{
+	struct symbol *parent;
+
+	for (parent = sym->parent; parent; parent = parent->parent)
+		if (parent->status == CHANGED)
+			return true;
+
+	return false;
+}
+
 static void kpatch_check_func_profiling_calls(struct kpatch_elf *kelf)
 {
 	struct symbol *sym;
@@ -1831,7 +1842,7 @@ static void kpatch_check_func_profiling_calls(struct kpatch_elf *kelf)
 
 	list_for_each_entry(sym, &kelf->symbols, list) {
 		if (sym->type != STT_FUNC || sym->status != CHANGED ||
-		    (sym->parent && sym->parent->status == CHANGED))
+		    kpatch_has_changed_ancestor(sym))
 			continue;
 		if (!sym->twin->has_func_profiling) {
 			log_error("function %s doesn't have patchable function entry, unable to patch\n",
@@ -2175,13 +2186,36 @@ static int kpatch_include_changed_functions(struct kpatch_elf *kelf)
 	return changed_nr;
 }
 
+/*
+ * A compiler-generated child function is independently patchable when it has
+ * its own profiling call and no changed ancestor already redirects execution
+ * to the replacement child.  Children without a profiling call are carried by
+ * their changed parent instead.
+ */
+static bool kpatch_is_patch_func(struct symbol *sym)
+{
+	if (sym->type != STT_FUNC || sym->status != CHANGED)
+		return false;
+
+	if (!sym->parent)
+		return true;
+
+	if (!sym->has_func_profiling)
+		return false;
+
+	return !kpatch_has_changed_ancestor(sym);
+}
+
 static void kpatch_print_changes(struct kpatch_elf *kelf)
 {
 	struct symbol *sym;
 
 	list_for_each_entry(sym, &kelf->symbols, list) {
-		if (!sym->include || !sym->sec || sym->type != STT_FUNC ||
-		    sym->parent || sym->is_pfx)
+		bool is_new_func = sym->type == STT_FUNC &&
+				   sym->status == NEW && !sym->parent;
+
+		if (!sym->include || !sym->sec || sym->is_pfx ||
+		    !(kpatch_is_patch_func(sym) || is_new_func))
 			continue;
 		if (sym->status == NEW)
 			log_normal("new function: %s\n", sym->name);
@@ -3452,8 +3486,7 @@ static void kpatch_create_patches_sections(struct kpatch_elf *kelf,
 	/* count patched functions */
 	nr = 0;
 	list_for_each_entry(sym, &kelf->symbols, list) {
-		if (sym->type != STT_FUNC || sym->status != CHANGED ||
-		    sym->parent)
+		if (!kpatch_is_patch_func(sym))
 			continue;
 		nr++;
 	}
@@ -3474,8 +3507,7 @@ static void kpatch_create_patches_sections(struct kpatch_elf *kelf,
 	/* populate sections */
 	index = 0;
 	list_for_each_entry(sym, &kelf->symbols, list) {
-		if (sym->type != STT_FUNC || sym->status != CHANGED ||
-		    sym->parent)
+		if (!kpatch_is_patch_func(sym))
 			continue;
 
 		if (!lookup_symbol(table, sym, &symbol))
