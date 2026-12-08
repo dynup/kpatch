@@ -25,6 +25,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <err.h>
@@ -87,6 +89,46 @@ bool is_debug_section(struct section *sec)
 
 	return !strncmp(name, ".debug_", 7) ||
 	       !strncmp(name, ".eh_frame", 9);
+}
+
+static bool is_local_label(const struct kpatch_elf *kelf,
+			   const struct symbol *sym)
+{
+	if (!sym->sec || is_rela_section(sym->sec) ||
+	    sym->type != STT_NOTYPE || sym->bind != STB_LOCAL)
+		return false;
+
+	if (kelf->arch == LOONGARCH64)
+		return true;
+
+	/* Clang's integrated assembler can leave .Ltmp<N> labels in .symtab */
+	return !strncmp(sym->name, ".Ltmp", 5);
+}
+
+static struct symbol *find_or_create_secsym(struct kpatch_elf *kelf,
+					    struct section *sec)
+{
+	struct symbol *sym;
+
+	if (sec->secsym)
+		return sec->secsym;
+
+	sym = calloc(1, sizeof(*sym));
+	if (!sym)
+		ERROR("calloc");
+
+	INIT_LIST_HEAD(&sym->children);
+	sym->sec = sec;
+	sym->sym.st_info = GELF_ST_INFO(STB_LOCAL, STT_SECTION);
+	sym->type = STT_SECTION;
+	sym->bind = STB_LOCAL;
+	sym->name = sec->name;
+	sym->index = UINT_MAX;
+	/* Keep LOCAL symbols after index-0 UNDEF */
+	list_add(&sym->list, kelf->symbols.next);
+	sec->secsym = sym;
+
+	return sym;
 }
 
 struct section *find_section_by_index(struct list_head *list, unsigned int index)
@@ -353,18 +395,12 @@ static void kpatch_create_rela_list(struct kpatch_elf *kelf,
 				      rela->sym->name, rela->addend);
 		}
 
-		if (kelf->arch == LOONGARCH64) {
-			/*
-			 * LoongArch GCC creates local labels such as .LBB7266,
-			 * replace them with section symbols.
-			 */
-			if (rela->sym->sec && rela->sym->type == STT_NOTYPE &&
-			    rela->sym->bind == STB_LOCAL) {
-				log_debug("local label: %s -> ", rela->sym->name);
-				rela->addend += rela->sym->sym.st_value;
-				rela->sym = rela->sym->sec->secsym;
-				log_debug("section symbol: %s\n", rela->sym->name);
-			}
+		if (is_local_label(kelf, rela->sym)) {
+			/* Replace local labels (.LBB*, .Ltmp*) with section symbols */
+			log_debug("local label: %s -> ", rela->sym->name);
+			rela->addend += rela->sym->sym.st_value;
+			rela->sym = find_or_create_secsym(kelf, rela->sym->sec);
+			log_debug("section symbol: %s\n", rela->sym->name);
 		}
 
 
@@ -596,6 +632,7 @@ struct kpatch_elf *kpatch_elf_open(const char *name)
 	struct kpatch_elf *kelf;
 	struct section *relasec;
 	struct section *pfesec;
+	struct symbol *sym, *tmp;
 	GElf_Ehdr ehdr;
 
 	fd = open(name, O_RDONLY);
@@ -669,15 +706,11 @@ struct kpatch_elf *kpatch_elf_open(const char *name)
 		}
 	}
 
-	if (kelf->arch == LOONGARCH64) {
-		struct symbol *sym, *tmp;
-
-		/* Delete local labels created by LoongArch GCC */
-		list_for_each_entry_safe(sym, tmp, &kelf->symbols, list) {
-			if (sym->sec && !is_rela_section(sym->sec) &&
-			    sym->type == STT_NOTYPE &&
-			    sym->bind == STB_LOCAL)
-				list_del(&sym->list);
+	/* Delete local labels */
+	list_for_each_entry_safe(sym, tmp, &kelf->symbols, list) {
+		if (is_local_label(kelf, sym)) {
+			list_del(&sym->list);
+			free(sym);
 		}
 	}
 
@@ -767,6 +800,124 @@ bool is_ubsan_sec(const char *name) {
 		return true;
 	else
 		return false;
+}
+
+static bool has_digit_tail(const char *tail)
+{
+	if (*tail != '.')
+		return false;
+
+	while (isdigit((unsigned char)*++tail))
+		;
+
+	if (!*tail)
+		return true;
+
+	return false;
+}
+
+static bool mangled_sym_prefix_equal(const char **p1, const char **p2)
+{
+	const char *s1 = *p1, *s2 = *p2;
+
+	while (*s1 == *s2) {
+		if (!*s1) {
+			*p1 = s1;
+			*p2 = s2;
+			return true;
+		}
+		if (*s1 == '.' && isdigit((unsigned char)s1[1])) {
+			if (!isdigit((unsigned char)s2[1]))
+				break;
+			while (isdigit((unsigned char)*++s1))
+				;
+			while (isdigit((unsigned char)*++s2))
+				;
+		} else {
+			s1++;
+			s2++;
+		}
+	}
+
+	*p1 = s1;
+	*p2 = s2;
+	return false;
+}
+
+/*
+ * Match mangled symbols that only differ in their '.<digits>' suffixes,
+ * without matching an unnumbered 'foo.bar' against 'foo.bar.1'.
+ */
+bool kpatch_mangled_sym_equal(const char *s1, const char *s2)
+{
+	return mangled_sym_prefix_equal(&s1, &s2);
+}
+
+/*
+ * Hack for __UNIQUE_ID().  The following should match:
+ *
+ *   __UNIQUE_ID_ddebug1131.186
+ *   __UNIQUE_ID_ddebug1132.187
+ */
+static int __kpatch_unique_id_strcmp(char *s1, char *s2)
+{
+	/* match '__UNIQUE_ID_ddebug' */
+	while (*s1 == *s2) {
+		if (!*s1)
+			return 0;
+		s1++;
+		s2++;
+	}
+
+	/* skip digits before '.' or EOL */
+	while (isdigit((unsigned char)*s1))
+		s1++;
+	while (isdigit((unsigned char)*s2))
+		s2++;
+
+	if ((!*s1 || has_digit_tail(s1)) &&
+	    (!*s2 || has_digit_tail(s2)))
+		return 0;
+
+	return 1;
+}
+
+/*
+ * This is like strcmp, but for gcc/clang-mangled symbols.  It skips the
+ * comparison of any substring which consists of '.' followed by any number of
+ * digits.
+ */
+int kpatch_mangled_strcmp(char *s1, char *s2)
+{
+	const char *c1 = s1, *c2 = s2;
+
+	/*
+	 * ELF string sections aren't mangled, though they look that way.  Just
+	 * compare them normally.
+	 */
+	if (strstr(s1, ".str1."))
+		return strcmp(s1, s2);
+
+	if (!strncmp(s1, "__UNIQUE_ID_", 12))
+		return __kpatch_unique_id_strcmp(s1, s2);
+
+	/*
+	 * With LLVM, dynamic debug unique id looks like
+	 *   <func_name>.__UNIQUE_ID_ddebug<number>.
+	 *
+	 * Use __kpatch_unique_id_strcmp to compare them.
+	 */
+	if (strstr(s1, "__UNIQUE_ID_ddebug"))
+		return __kpatch_unique_id_strcmp(s1, s2);
+
+	if (mangled_sym_prefix_equal(&c1, &c2))
+		return 0;
+
+	if ((!*c1 && has_digit_tail(c2)) ||
+	    (!*c2 && has_digit_tail(c1)))
+		return 0;
+
+	return 1;
 }
 
 void print_strtab(char *buf, size_t size)
