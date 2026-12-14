@@ -3565,8 +3565,13 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 	if (rela_toc && rela_toc->sym->type == STT_FUNC && !rela_toc->sym->parent) {
 		switch (kelf->arch) {
 		case X86_64:
-			if (rela_toc->addend == (int)rela_toc->sym->sym.st_value &&
-			    rela->type == R_X86_64_32S)
+			/*
+			 * kpatch_replace_sections_syms() made the addend
+			 * relative to the function symbol, so addend 0 is the
+			 * function entry.  st_value is not 0 when the function
+			 * has __pfx_ padding or is not first in its section.
+			 */
+			if (rela_toc->addend == 0 && rela->type == R_X86_64_32S)
 				funcptr = true;
 			break;
 		case PPC64:
