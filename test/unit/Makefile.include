@@ -65,9 +65,11 @@ clean:
 	@echo "BUILD $(TNAME)-FAIL"
 	$(call check_all,$(TNAME).$(EXT_ORIG))
 	$(call check_all,$(TNAME).$(EXT_FAIL))
-	! $(CDO_ENV) $(shell cat $(TNAME).$(EXT_ENV) 2>/dev/null) $(CDO) $(TNAME).$(EXT_ORIG) $(TNAME).$(EXT_FAIL) \
+	$(CDO_ENV) $(shell cat $(TNAME).$(EXT_ENV) 2>/dev/null) $(CDO) $(TNAME).$(EXT_ORIG) $(TNAME).$(EXT_FAIL) \
 		vmlinux $(TNAME).$(EXT_SYMTAB) $(SYMVERS_FILE) \
-		test_$(TNAME) $@ $(MUTE_FAIL)
+		test_$(TNAME) $@ $(MUTE_FAIL); \
+		st=$$?; { [ $$st -ne 0 ] && [ $$st -lt 128 ]; } || \
+		{ echo "FAIL: $(TNAME) expected clean create-diff-object failure, got exit $$st" 1>&2; exit 1; }
 # Expecting to fail, thus create output file manually so we won't rerun the
 # test without clean
 	@touch $@
