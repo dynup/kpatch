@@ -1374,7 +1374,7 @@ static struct symbol *kpatch_find_static_twin(struct section *relasec,
 		 * original object that got removed in the patched object.
 		 */
 		parent = kpatch_get_correlated_parent(relasec->base->sym);
-		if (parent)
+		if (parent && parent->sec->rela)
 			relasec = parent->sec->rela;
 
 	}
@@ -1396,7 +1396,7 @@ static struct symbol *kpatch_find_static_twin(struct section *relasec,
 
 static bool kpatch_is_normal_static_local(struct symbol *sym)
 {
-	if (sym->type != STT_OBJECT || sym->bind != STB_LOCAL)
+	if (!sym->sec || sym->type != STT_OBJECT || sym->bind != STB_LOCAL)
 		return false;
 
 	if (!strncmp(sym->name, ".L", 2))
@@ -1439,6 +1439,170 @@ static struct rela *kpatch_find_static_twin_ref(struct section *relasec,
 	}
 
 	return NULL;
+}
+
+/*
+ * Compiler-synthesized read-only data -- CSWTCH.N jump tables,
+ * __compound_literal.N, and similar deduplicated constants -- can be
+ * renumbered by gcc between two otherwise-identical compilations of the
+ * same translation unit, even with no source change at all.  This is a
+ * long-standing, still-unresolved gcc/kpatch correlation gap (see e.g.
+ * https://github.com/dynup/kpatch/issues/767, #519, #532, #545).  It
+ * surfaces here as a build-wide false positive whenever an unrelated file
+ * gets rebuilt only because a broadly-included header changed (kpatch-build
+ * recompiles anything Kbuild considers stale, not just what the patch
+ * actually touches), and it can hit files nowhere near the real patch.
+ *
+ * kpatch_find_static_twin() correlates by name/reference first. As a
+ * last resort, use equal bytes to identify candidates with the same
+ * base name, type and size. Equal bytes do not imply equal relocation
+ * targets: require both sections to have relocations or neither to have
+ * them, and leave relocation comparison to the normal section checks.
+ * Prefer a candidate referenced by the already correlated section,
+ * and reject ambiguity rather than picking a candidate by list order.
+ */
+static bool kpatch_fallback_symbol_pairable(struct symbol *orig,
+					    struct symbol *patched)
+{
+	if (!orig || !patched)
+		return !orig && !patched;
+
+	return orig->type == patched->type &&
+	       (!orig->twin || orig->twin == patched) &&
+	       (!patched->twin || patched->twin == orig);
+}
+
+static bool kpatch_fallback_section_pairable(struct section *orig,
+					     struct section *patched)
+{
+	return orig->sh.sh_type == patched->sh.sh_type &&
+	       orig->sh.sh_flags == patched->sh.sh_flags &&
+	       (!orig->twin || orig->twin == patched) &&
+	       (!patched->twin || patched->twin == orig);
+}
+
+static bool kpatch_static_data_matches(struct symbol *a, struct symbol *b)
+{
+	Elf_Data *da, *db;
+	unsigned char *pa, *pb;
+
+	if (!a->sec || !b->sec || a->sym.st_size != b->sym.st_size ||
+	    !a->sym.st_size)
+		return false;
+
+	if (!kpatch_fallback_section_pairable(a->sec, b->sec) ||
+	    !!a->sec->rela != !!b->sec->rela)
+		return false;
+
+	if (a->sec->rela &&
+	    !kpatch_fallback_section_pairable(a->sec->rela, b->sec->rela))
+		return false;
+
+	if (a == a->sec->sym) {
+		if (b != b->sec->sym ||
+		    !kpatch_fallback_symbol_pairable(a->sec->secsym,
+						     b->sec->secsym))
+			return false;
+	} else if (b == b->sec->sym || a->sec->twin != b->sec) {
+		return false;
+	}
+
+	da = a->sec->data;
+	db = b->sec->data;
+	if (!da || !db || !da->d_buf || !db->d_buf)
+		return false;
+
+	if (a->sym.st_value > da->d_size || b->sym.st_value > db->d_size ||
+	    a->sym.st_size > da->d_size - a->sym.st_value ||
+	    b->sym.st_size > db->d_size - b->sym.st_value)
+		return false;
+
+	pa = (unsigned char *)da->d_buf + a->sym.st_value;
+	pb = (unsigned char *)db->d_buf + b->sym.st_value;
+
+	return !memcmp(pa, pb, a->sym.st_size);
+}
+
+static bool kpatch_rela_section_references(struct section *sec,
+					    struct symbol *sym)
+{
+	struct rela *rela, *target;
+
+	list_for_each_entry(rela, &sec->relas, list) {
+		target = toc_rela(rela);
+		if (target && target->sym == sym)
+			return true;
+	}
+
+	return false;
+}
+
+static struct symbol *kpatch_find_static_twin_by_content(struct kpatch_elf *patched,
+							 struct section *relasec,
+							 struct symbol *sym)
+{
+	struct symbol *candidate, *match = NULL, *referenced = NULL;
+	bool ambiguous = false;
+
+	list_for_each_entry(candidate, &patched->symbols, list) {
+		if (candidate->twin ||
+		    !kpatch_is_normal_static_local(candidate) ||
+		    kpatch_mangled_strcmp(candidate->name, sym->name) ||
+		    !kpatch_static_data_matches(sym, candidate))
+			continue;
+
+		if (relasec->twin &&
+		    kpatch_rela_section_references(relasec->twin, candidate)) {
+			if (referenced)
+				return NULL;
+			referenced = candidate;
+		}
+
+		if (match)
+			ambiguous = true;
+		else
+			match = candidate;
+	}
+
+	if (referenced)
+		return referenced;
+
+	return ambiguous ? NULL : match;
+}
+
+/*
+ * Compiler-generated sections such as CSWTCH.N have unstable suffixes.
+ * Use an already correlated static as an anchor, but only if it points
+ * to a unique compatible section whose base and symbols can be paired.
+ */
+static struct section *kpatch_find_section_twin_by_symbol_ref(struct kpatch_elf *patched,
+							      struct section *orig,
+							      struct symbol *twin_sym)
+{
+	struct section *sec, *match = NULL;
+
+	if (!orig->base || orig->base->twin)
+		return NULL;
+
+	list_for_each_entry(sec, &patched->sections, list) {
+		if (!is_rela_section(sec) || sec->twin || !sec->base ||
+		    sec->base->twin ||
+		    !kpatch_fallback_section_pairable(orig, sec) ||
+		    !kpatch_fallback_section_pairable(orig->base, sec->base) ||
+		    kpatch_mangled_strcmp(orig->base->name, sec->base->name) ||
+		    !kpatch_fallback_symbol_pairable(orig->base->secsym,
+						     sec->base->secsym) ||
+		    !kpatch_fallback_symbol_pairable(orig->base->sym,
+						     sec->base->sym) ||
+		    !kpatch_rela_section_references(sec, twin_sym))
+			continue;
+
+		if (match)
+			return NULL;
+		match = sec;
+	}
+
+	return match;
 }
 
 /*
@@ -1537,6 +1701,9 @@ static void kpatch_correlate_static_local_variables(struct kpatch_elf *orig,
 
 			patched_sym = kpatch_find_static_twin(relasec, sym);
 			if (!patched_sym)
+				patched_sym = kpatch_find_static_twin_by_content(
+					patched, relasec, sym);
+			if (!patched_sym)
 				DIFF_FATAL("reference to static local variable %s in %s was removed",
 					   sym->name,
 					   kpatch_section_function_name(relasec));
@@ -1582,8 +1749,30 @@ static void kpatch_correlate_static_local_variables(struct kpatch_elf *orig,
 				struct symbol *parent = NULL;
 
 				parent = kpatch_get_correlated_parent(relasec->base->sym);
-				if (parent)
+				if (parent && parent->sec->rela)
 					target_sec = parent->sec->rela;
+			}
+
+			if (!sym->twin) {
+				struct symbol *content_twin;
+
+				content_twin = kpatch_find_static_twin_by_content(
+					patched, target_sec, sym);
+
+				if (content_twin) {
+					kpatch_correlate_static_local(sym, content_twin);
+					if (sym == sym->sec->sym)
+						kpatch_correlate_section(sym->sec, content_twin->sec);
+				}
+			}
+
+			if (sym->twin && !target_sec->twin) {
+				struct section *sec_twin =
+					kpatch_find_section_twin_by_symbol_ref(
+						patched, target_sec, sym->twin);
+
+				if (sec_twin)
+					kpatch_correlate_section(target_sec, sec_twin);
 			}
 
 			if (!sym->twin || !target_sec->twin)
