@@ -363,7 +363,7 @@ gcc_version_check() {
 		return 1
 	fi
 
-	if [[ "$ARCH" = "loongarch64" ]]; then
+	if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 		cc_option_check "$GCC" "-mno-direct-extern-access" || \
 			die "gcc version ($gccver) doesn't support -mno-direct-extern-access"
 	fi
@@ -398,7 +398,7 @@ clang_version_check() {
 	clangver=$("$CLANG" --version | grep -m 1 -Eo 'clang version [0-9.]+')
 	kclangver="$(clang_version_from_file "$target")"
 
-	if [[ "$ARCH" = "loongarch64" ]]; then
+	if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 		cc_option_check "$CLANG" "-fno-direct-access-external-data" || \
 			die "clang version ($clangver) doesn't support -fno-direct-access-external-data"
 	fi
@@ -1234,7 +1234,7 @@ trace_on
 	die "openEuler kernel doesn't have 'CONFIG_LIVEPATCH_PER_TASK_CONSISTENCY' enabled"
 
 [[ -z "$CONFIG_DEBUG_INFO" ]] && die "kernel doesn't have 'CONFIG_DEBUG_INFO' enabled"
-[[ "$ARCH" = "s390x" ]] && [[ -z "$CONFIG_EXPOLINE_EXTERN" ]] && [[ -n "$CONFIG_EXPOLINE" ]] && die "kernel doesn't have 'CONFIG_EXPOLINE_EXTERN' enabled"
+[[ "$TARGET_ARCH" = "s390x" ]] && [[ -z "$CONFIG_EXPOLINE_EXTERN" ]] && [[ -n "$CONFIG_EXPOLINE" ]] && die "kernel doesn't have 'CONFIG_EXPOLINE_EXTERN' enabled"
 
 # Build variables - Set some defaults, then adjust features
 # according to .config and kernel version
@@ -1325,17 +1325,17 @@ cp -LR "$DATADIR/patch" "$TEMPDIR" || die
 chmod -R u+rw "$TEMPDIR" || die
 
 declare -a ARCH_MAKEVARS
-if [[ "$ARCH" = "ppc64le" ]]; then
+if [[ "$TARGET_ARCH" = "ppc64le" ]]; then
 	ARCH_KCFLAGS="-mcmodel=large -fplugin=$PLUGINDIR/ppc64le-plugin.so"
 fi
 
-if [[ "$ARCH" = "s390x" ]]; then
+if [[ "$TARGET_ARCH" = "s390x" ]]; then
 	ARCH_KCFLAGS="-fno-section-anchors"
 	use_s390_no_pic_data_is_text_relative_flag && ARCH_KCFLAGS+=" -mno-pic-data-is-text-relative"
 	! kernel_version_gte 6.10.0 && ARCH_KCFLAGS+=" -fPIE"
 fi
 
-if [[ "$ARCH" = "loongarch64" ]]; then
+if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 	ARCH_KCFLAGS="-fPIC"
 	if [[ -n "$CONFIG_CC_IS_CLANG" ]]; then
 		ARCH_MAKEVARS+=("KBUILD_CFLAGS_KERNEL+=-fno-direct-access-external-data")
@@ -1519,7 +1519,7 @@ for i in $FILES; do
 		fi
 
 		"$READELF" -s --wide "$KOBJFILE_PATH" > "$SYMTAB"
-		if [[ "$ARCH" = "ppc64le" ]]; then
+		if [[ "$TARGET_ARCH" = "ppc64le" ]]; then
 			sed -ri 's/\s+\[<localentry>: 8\]//' "$SYMTAB"
 		fi
 
