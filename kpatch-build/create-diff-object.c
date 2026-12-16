@@ -4002,7 +4002,6 @@ static void kpatch_create_ftrace_callsite_sections(struct kpatch_elf *kelf)
 	struct symbol *sym, *rela_sym;
 	struct rela *rela;
 	void **funcs;
-	unsigned long insn_offset = 0;
 	unsigned int rela_offset;
 
 	nr = 0;
@@ -4021,6 +4020,8 @@ static void kpatch_create_ftrace_callsite_sections(struct kpatch_elf *kelf)
 	/* populate sections */
 	index = 0;
 	list_for_each_entry(sym, &kelf->symbols, list) {
+		unsigned long insn_offset = 0;
+
 		if (sym->type != STT_FUNC || sym->status == SAME)
 			continue;
 
