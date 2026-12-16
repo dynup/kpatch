@@ -20,7 +20,9 @@
 #ifndef _KPATCH_ELF_H_
 #define _KPATCH_ELF_H_
 
+#include <endian.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <gelf.h>
 #include "list.h"
 #include "log.h"
@@ -128,6 +130,7 @@ enum architecture {
 struct kpatch_elf {
 	Elf *elf;
 	enum architecture arch;
+	unsigned char ei_data;
 	struct list_head sections;
 	struct list_head symbols;
 	struct list_head strings;
@@ -138,6 +141,34 @@ struct kpatch_elf {
 	int modinfo_data_len;
 	char *modinfo_data;
 };
+
+static inline uint64_t kelf_htot64(const struct kpatch_elf *kelf, uint64_t val)
+{
+	return (kelf->ei_data == ELFDATA2MSB) ? htobe64(val) : htole64(val);
+}
+
+static inline uint32_t kelf_htot32(const struct kpatch_elf *kelf, uint32_t val)
+{
+	return (kelf->ei_data == ELFDATA2MSB) ? htobe32(val) : htole32(val);
+}
+
+/*
+ * Convert an integer value from host byte order to target ELF byte order
+ * and store it in @field.  Note: dispatches on host sizeof(field), which
+ * assumes host and target share LP64 type widths (all supported kpatch
+ * architectures are 64-bit LP64).  Both branches cast @val explicitly so
+ * the dead branch satisfies -Wconversion.
+ */
+#define KELF_SET_FIELD(kelf, field, val)				\
+do {									\
+	_Static_assert(sizeof(unsigned long) == 8, "LP64 host required");	\
+	if (sizeof(field) == 8)						\
+		(field) = (typeof(field))kelf_htot64((kelf), (uint64_t)(val));	\
+	else if (sizeof(field) == 4)					\
+		(field) = (typeof(field))kelf_htot32((kelf), (uint32_t)(val));	\
+	else								\
+		ERROR("unsupported field size %zu", sizeof(field));	\
+} while (0)
 
 /*******************
  * Helper functions

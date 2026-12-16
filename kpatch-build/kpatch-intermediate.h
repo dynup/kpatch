@@ -22,7 +22,16 @@
 #ifndef _KPATCH_INTERMEDIATE_H_
 #define _KPATCH_INTERMEDIATE_H_
 
-/* For .kpatch.{symbols,relocations,arch} sections */
+/*
+ * Structures for the intermediate .kpatch.{symbols,relocations,arch} sections.
+ *
+ * These are written by create-diff-object and consumed by create-klp-module on
+ * the same build host, then removed before the final module is produced, so
+ * their integer fields are stored in host ABI/byte order and never reach the
+ * target kernel.  (Contrast .kpatch.funcs, which does reach the target and is
+ * therefore written in target endianness.)  Don't assume these are portable
+ * across hosts of differing endianness.
+ */
 
 struct kpatch_symbol {
 	unsigned long src;

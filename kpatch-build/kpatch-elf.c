@@ -657,6 +657,11 @@ struct kpatch_elf *kpatch_elf_open(const char *name)
 
 	if (!gelf_getehdr(kelf->elf, &ehdr))
 		ERROR("gelf_getehdr");
+	if (ehdr.e_ident[EI_DATA] != ELFDATA2LSB &&
+	    ehdr.e_ident[EI_DATA] != ELFDATA2MSB)
+		ERROR("Unsupported ELF data encoding");
+	kelf->ei_data = ehdr.e_ident[EI_DATA];
+
 	switch (ehdr.e_machine) {
 	case EM_PPC64:
 		kelf->arch = PPC64;
