@@ -311,7 +311,7 @@ long rela_target_offset(struct kpatch_elf *kelf, struct section *relasec,
 unsigned int insn_length(struct kpatch_elf *kelf, void *addr)
 {
 	struct insn decoded_insn;
-	char *insn = addr;
+	unsigned char *insn = addr;
 
 	switch(kelf->arch) {
 
