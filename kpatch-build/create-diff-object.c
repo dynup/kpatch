@@ -2162,6 +2162,7 @@ static void kpatch_migrate_included_elements(struct kpatch_elf *kelf, struct kpa
 		ERROR("malloc");
 	memset(out, 0, sizeof(*out));
 	out->arch = kelf->arch;
+	out->ei_data = kelf->ei_data;
 	out->has_pfe = kelf->has_pfe;
 	out->pfe_ordered = kelf->pfe_ordered;
 	INIT_LIST_HEAD(&out->sections);
@@ -3444,10 +3445,10 @@ static void kpatch_create_patches_sections(struct kpatch_elf *kelf,
 				   GELF_ST_INFO(sym->bind, sym->type);
 
 		/* add entry in text section */
-		funcs[index].old_addr = symbol.addr;
-		funcs[index].old_size = symbol.size;
-		funcs[index].new_size = sym->sym.st_size;
-		funcs[index].sympos = symbol.sympos;
+		KELF_SET_FIELD(kelf, funcs[index].old_addr, symbol.addr);
+		KELF_SET_FIELD(kelf, funcs[index].old_size, symbol.size);
+		KELF_SET_FIELD(kelf, funcs[index].new_size, sym->sym.st_size);
+		KELF_SET_FIELD(kelf, funcs[index].sympos, symbol.sympos);
 
 		/*
 		 * Add a relocation that will populate the
