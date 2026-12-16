@@ -233,6 +233,30 @@ static struct rela *toc_rela(const struct rela *rela)
 }
 
 /*
+ * Read an 8-byte literal constant stored in .toc (the toc_rela() == NULL
+ * case).  Bounds-check the access; a value of 0 is a legitimate constant,
+ * not a missing entry.
+ */
+static unsigned long read_toc_constant(const struct rela *rela)
+{
+	struct section *sec = rela->sym->sec;
+	unsigned long val;
+
+	if (!sec || !sec->data || !sec->data->d_buf)
+		ERROR("missing .toc section data for %s + %lx",
+		      rela->sym->name, rela->addend);
+
+	if (rela->addend < 0 ||
+	    (size_t)rela->addend > sec->data->d_size ||
+	    sec->data->d_size - (size_t)rela->addend < sizeof(val))
+		ERROR(".toc constant out of bounds for %s + %lx",
+		      rela->sym->name, rela->addend);
+
+	memcpy(&val, sec->data->d_buf + rela->addend, sizeof(val));
+	return val;
+}
+
+/*
  * Mapping symbols are used to mark and label the transitions between code and
  * data in elf files. They begin with a "$" dollar symbol. Don't correlate them
  * as they often all have the same name either "$x" to mark the start of code
@@ -543,16 +567,12 @@ static bool rela_equal(struct rela *rela1, struct rela *rela2)
 		 * 0000000000000514  0000008800000032 R_PPC64_TOC16_HA       0000000000000000 .toc + 150
 		 * 000000000000051c  0000008800000040 R_PPC64_TOC16_LO_DS    0000000000000000 .toc + 150
 		 */
-		memcpy(&toc_data1, rela1->sym->sec->data->d_buf + rela1->addend, sizeof(toc_data1));
-		if (!toc_data1)
-			ERROR(".toc entry not found %s + %lx", rela1->sym->name, rela1->addend);
+		toc_data1 = read_toc_constant(rela1);
 	}
 
 	rela_toc2 = toc_rela(rela2);
 	if (!rela_toc2) {
-		memcpy(&toc_data2, rela2->sym->sec->data->d_buf + rela2->addend, sizeof(toc_data2));
-		if (!toc_data2)
-			ERROR(".toc entry not found %s + %lx", rela2->sym->name, rela2->addend);
+		toc_data2 = read_toc_constant(rela2);
 	}
 
 	if (!rela_toc1 && !rela_toc2)
