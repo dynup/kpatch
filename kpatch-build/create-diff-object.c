@@ -3587,6 +3587,17 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			    rela_toc->addend == 0)
 				funcptr = true;
 			break;
+		case LOONGARCH64:
+			/*
+			 * A stored function pointer is an absolute R_LARCH_64.
+			 * loongarch does not use -fpatchable-function-entry
+			 * padding, so st_value is normally 0, but as on the
+			 * other arches the addend has been made relative to the
+			 * function symbol, so the entry is addend 0 regardless.
+			 */
+			if (rela->type == R_LARCH_64 && rela_toc->addend == 0)
+				funcptr = true;
+			break;
 		case S390:
 			if (rela->type == R_390_GOTENT)
 				funcptr = true;
