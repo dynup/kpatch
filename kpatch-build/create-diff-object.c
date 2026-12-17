@@ -3573,8 +3573,18 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			 * function entry has addend 0 even with the
 			 * -fpatchable-function-entry=N,M padding (M NOPs before
 			 * the entry, e.g. 8 bytes for arm64).
+			 *
+			 * An in-code address-take is an adrp+add pair
+			 * (R_AARCH64_ADR_PREL_PG_HI21 + R_AARCH64_ADD_ABS_LO12_NC),
+			 * both relative to the function symbol (addend 0).  These
+			 * types are distinct from the call relocation
+			 * (R_AARCH64_CALL26), so matching them does not catch
+			 * calls.  Both relocations of the pair are converted.
 			 */
-			if (rela->type == R_AARCH64_ABS64 && rela_toc->addend == 0)
+			if ((rela->type == R_AARCH64_ABS64 ||
+			     rela->type == R_AARCH64_ADR_PREL_PG_HI21 ||
+			     rela->type == R_AARCH64_ADD_ABS_LO12_NC) &&
+			    rela_toc->addend == 0)
 				funcptr = true;
 			break;
 		case S390:
