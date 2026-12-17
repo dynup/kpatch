@@ -3546,7 +3546,13 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 				funcptr = true;
 			break;
 		case PPC64:
-			if (rela_toc->addend == (int)rela_toc->sym->sym.st_value &&
+			/*
+			 * Small/medium code model: the pointer is TOC-relative.
+			 * As on x86_64, kpatch_replace_sections_syms() already
+			 * made the addend relative to the function symbol, so
+			 * the function entry has addend 0.
+			 */
+			if (rela_toc->addend == 0 &&
 			    (rela->type == R_PPC64_TOC16_HA || rela->type == R_PPC64_TOC16_LO_DS))
 				funcptr = true;
 			break;
