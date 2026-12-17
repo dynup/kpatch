@@ -3523,7 +3523,39 @@ static bool is_expoline(struct kpatch_elf *kelf, char *name)
 	return kelf->arch == S390 && !strncmp(name, "__s390_indirect_jump_r", 22);
 }
 
-static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
+/*
+ * s390 materializes a symbol's address in code with a RIL-format 'larl'
+ * (load address relative long) instruction, which shares its relocation
+ * types (R_390_PC32DBL / R_390_PLT32DBL) with the 'brasl' call
+ * instruction.  Only the address-take ('larl') is a function pointer; a
+ * call ('brasl') must stay module-local.  Distinguish them by opcode:
+ * both are 6-byte RIL instructions whose first byte is 0xc0 and whose
+ * operation is selected by the low nibble of the second byte (larl =
+ * 0x0, brasl = 0x5).  The relocation points at the 32-bit immediate
+ * field, two bytes into the instruction (hence the addend of 2).
+ */
+static bool s390_rela_is_larl(const struct section *relasec,
+			      const struct rela *rela)
+{
+	const unsigned char *insn;
+
+	/*
+	 * The instruction spans [offset-2, offset+3]; require the whole
+	 * 6-byte 'larl' to lie within the section.  The (size_t) cast keeps
+	 * the addition from wrapping when offset is near UINT_MAX.
+	 */
+	if (rela->offset < 2 || !relasec->base || !relasec->base->data ||
+	    !relasec->base->data->d_buf ||
+	    (size_t)rela->offset + 4 > relasec->base->data->d_size)
+		return false;
+
+	insn = (const unsigned char *)relasec->base->data->d_buf +
+	       rela->offset - 2;
+	return insn[0] == 0xc0 && (insn[1] & 0x0f) == 0x0;
+}
+
+static int function_ptr_rela(const struct section *relasec,
+			     const struct rela *rela, struct kpatch_elf *kelf)
 {
 	const struct rela *rela_toc = toc_rela(rela);
 	bool funcptr = false;
@@ -3625,9 +3657,22 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			 * via a literal pool).  kpatch_replace_sections_syms()
 			 * made the addend relative to the function symbol, so the
 			 * function entry has addend 0.
+			 *
+			 * An in-code address-take is a 'larl' instruction with a
+			 * PC-relative R_390_PC32DBL / R_390_PLT32DBL relocation.
+			 * These types are shared with the 'brasl' call
+			 * instruction, so decode the opcode to convert only the
+			 * address-take, not the call.  The relocation points at
+			 * the immediate field two bytes into the instruction, so
+			 * the function entry has addend 2.
 			 */
 			if (rela->type == R_390_GOTENT ||
 			    (rela->type == R_390_64 && rela_toc->addend == 0))
+				funcptr = true;
+			else if ((rela->type == R_390_PC32DBL ||
+				  rela->type == R_390_PLT32DBL) &&
+				 rela_toc->addend == 2 &&
+				 s390_rela_is_larl(relasec, rela))
 				funcptr = true;
 			break;
 		default:
@@ -3712,7 +3757,7 @@ static bool need_klp_reloc(struct kpatch_elf *kelf, struct lookup_table *table,
 		 * is called asynchronously after the patch module has been
 		 * unloaded.
 		 */
-		if (!function_ptr_rela(rela, kelf))
+		if (!function_ptr_rela(relasec, rela, kelf))
 			return false;
 
 		/*
