@@ -3536,8 +3536,13 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			 * relative to the function symbol, so addend 0 is the
 			 * function entry.  st_value is not 0 when the function
 			 * has __pfx_ padding or is not first in its section.
+			 *
+			 * An in-code address-take is an absolute R_X86_64_32S
+			 * (mcmodel=kernel); a stored function pointer is an
+			 * absolute R_X86_64_64.
 			 */
-			if (rela_toc->addend == 0 && rela->type == R_X86_64_32S)
+			if (rela_toc->addend == 0 &&
+			    (rela->type == R_X86_64_32S || rela->type == R_X86_64_64))
 				funcptr = true;
 			break;
 		case PPC64:
