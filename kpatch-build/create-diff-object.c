@@ -3619,7 +3619,15 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 				funcptr = true;
 			break;
 		case S390:
-			if (rela->type == R_390_GOTENT)
+			/*
+			 * s390 uses R_390_GOTENT for GOT-based *data* access; a
+			 * stored function pointer is an absolute R_390_64 (often
+			 * via a literal pool).  kpatch_replace_sections_syms()
+			 * made the addend relative to the function symbol, so the
+			 * function entry has addend 0.
+			 */
+			if (rela->type == R_390_GOTENT ||
+			    (rela->type == R_390_64 && rela_toc->addend == 0))
 				funcptr = true;
 			break;
 		default:
