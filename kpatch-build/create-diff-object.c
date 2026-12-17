@@ -3547,13 +3547,22 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			break;
 		case PPC64:
 			/*
-			 * Small/medium code model: the pointer is TOC-relative.
-			 * As on x86_64, kpatch_replace_sections_syms() already
-			 * made the addend relative to the function symbol, so
-			 * the function entry has addend 0.
+			 * Small/medium code model: the pointer is a TOC-relative
+			 * R_PPC64_TOC16_HA/_LO_DS pair.  Large code model: the
+			 * pointer is an absolute R_PPC64_ADDR64.  In both cases
+			 * kpatch_replace_sections_syms() already made the addend
+			 * relative to the function symbol, so the function entry
+			 * has addend 0.
+			 *
+			 * The addend 0 test is what distinguishes an address-take
+			 * from a direct call: a local call is an R_PPC64_REL24
+			 * (never matched here), and these data/TOC forms with a
+			 * non-zero addend point into the middle of the function.
 			 */
 			if (rela_toc->addend == 0 &&
-			    (rela->type == R_PPC64_TOC16_HA || rela->type == R_PPC64_TOC16_LO_DS))
+			    (rela->type == R_PPC64_TOC16_HA ||
+			     rela->type == R_PPC64_TOC16_LO_DS ||
+			     rela->type == R_PPC64_ADDR64))
 				funcptr = true;
 			break;
 		case S390:
