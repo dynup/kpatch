@@ -3565,6 +3565,18 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			     rela->type == R_PPC64_ADDR64))
 				funcptr = true;
 			break;
+		case AARCH64:
+			/*
+			 * A stored function pointer is an absolute
+			 * R_AARCH64_ABS64.  kpatch_replace_sections_syms() made
+			 * the addend relative to the function symbol, so the
+			 * function entry has addend 0 even with the
+			 * -fpatchable-function-entry=N,M padding (M NOPs before
+			 * the entry, e.g. 8 bytes for arm64).
+			 */
+			if (rela->type == R_AARCH64_ABS64 && rela_toc->addend == 0)
+				funcptr = true;
+			break;
 		case S390:
 			if (rela->type == R_390_GOTENT)
 				funcptr = true;
