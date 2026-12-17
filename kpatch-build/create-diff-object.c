@@ -3594,8 +3594,28 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 			 * padding, so st_value is normally 0, but as on the
 			 * other arches the addend has been made relative to the
 			 * function symbol, so the entry is addend 0 regardless.
+			 *
+			 * An in-code address-take of a locally-defined function
+			 * is a pcalau12i+addi pair (R_LARCH_PCALA_HI20 +
+			 * R_LARCH_PCALA_LO12), both relative to the function
+			 * symbol (addend 0).  These types are distinct from the
+			 * call relocation (R_LARCH_B26), so matching them does
+			 * not catch calls.  Both relocations of the pair are
+			 * converted.
+			 *
+			 * Under -fPIC (which kpatch-build uses on loongarch) the
+			 * address of a globally-visible function is taken via the
+			 * GOT instead, as a pcalau12i+ld pair (R_LARCH_GOT_PC_HI20
+			 * + R_LARCH_GOT_PC_LO12), also addend 0.  The kernel's
+			 * module loader sizes the .got for these from the
+			 * .klp.rela sections, so converting them is safe.
 			 */
-			if (rela->type == R_LARCH_64 && rela_toc->addend == 0)
+			if ((rela->type == R_LARCH_64 ||
+			     rela->type == R_LARCH_PCALA_HI20 ||
+			     rela->type == R_LARCH_PCALA_LO12 ||
+			     rela->type == R_LARCH_GOT_PC_HI20 ||
+			     rela->type == R_LARCH_GOT_PC_LO12) &&
+			    rela_toc->addend == 0)
 				funcptr = true;
 			break;
 		case S390:

@@ -36,6 +36,10 @@
 #ifndef __loongarch__
 #define EM_LOONGARCH		258     /* LoongArch */
 #define R_LARCH_64              2
+#define	R_LARCH_PCALA_HI20	71
+#define	R_LARCH_PCALA_LO12	72
+#define	R_LARCH_GOT_PC_HI20	75
+#define	R_LARCH_GOT_PC_LO12	76
 #endif
 
 /*******************
