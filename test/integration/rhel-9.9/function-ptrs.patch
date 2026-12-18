@@ -1,0 +1,63 @@
+diff --git a/fs/proc/uptime.c b/fs/proc/uptime.c
+index b5343d209381..101026a57291 100644
+--- a/fs/proc/uptime.c
++++ b/fs/proc/uptime.c
+@@ -9,6 +9,38 @@
+ #include <linux/kernel_stat.h>
+ #include "internal.h"
+ 
++#include "kpatch-macros.h"
++
++/*
++ * Test in-code and data-stored function pointers for both a patched
++ * function (expected to klp-relocate to vmlinux) and new functions
++ * (expected to stay module-local).  Distinct new functions, volatile
++ * table indices, and a noinline asm barrier keep the compiler from
++ * folding the data and in-code forms together.
++ */
++static noinline int kpatch_fp_new_incode(void)
++{
++	return 0;
++}
++
++static noinline int kpatch_fp_new_data(void)
++{
++	return 1;
++}
++
++static noinline void *kpatch_fp_launder(void *p)
++{
++	asm volatile("" : "+r"(p));
++	return p;
++}
++
++static int uptime_proc_show(struct seq_file *m, void *v);
++
++static void * const kpatch_fp_tab[] = {
++	(void *)uptime_proc_show,
++	(void *)kpatch_fp_new_data,
++};
++
+ static int uptime_proc_show(struct seq_file *m, void *v)
+ {
+ 	struct timespec64 uptime;
+@@ -35,6 +67,19 @@ static int uptime_proc_show(struct seq_file *m, void *v)
+ 			(uptime.tv_nsec / (NSEC_PER_SEC / 100)),
+ 			(unsigned long) idle.tv_sec,
+ 			(idle.tv_nsec / (NSEC_PER_SEC / 100)));
++	{
++		volatile int patched_idx = 0;
++		volatile int new_idx = 1;
++
++		seq_printf(m, "KPATCH_FP incode_patched=%px\n",
++			   kpatch_fp_launder((void *)uptime_proc_show));
++		seq_printf(m, "KPATCH_FP data_patched=%px\n",
++			   kpatch_fp_tab[patched_idx]);
++		seq_printf(m, "KPATCH_FP incode_new=%px\n",
++			   kpatch_fp_launder((void *)kpatch_fp_new_incode));
++		seq_printf(m, "KPATCH_FP data_new=%px\n",
++			   kpatch_fp_tab[new_idx]);
++	}
+ 	return 0;
+ }
+ 

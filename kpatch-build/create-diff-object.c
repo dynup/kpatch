@@ -233,6 +233,30 @@ static struct rela *toc_rela(const struct rela *rela)
 }
 
 /*
+ * Read an 8-byte literal constant stored in .toc (the toc_rela() == NULL
+ * case).  Bounds-check the access; a value of 0 is a legitimate constant,
+ * not a missing entry.
+ */
+static unsigned long read_toc_constant(const struct rela *rela)
+{
+	struct section *sec = rela->sym->sec;
+	unsigned long val;
+
+	if (!sec || !sec->data || !sec->data->d_buf)
+		ERROR("missing .toc section data for %s + %lx",
+		      rela->sym->name, rela->addend);
+
+	if (rela->addend < 0 ||
+	    (size_t)rela->addend > sec->data->d_size ||
+	    sec->data->d_size - (size_t)rela->addend < sizeof(val))
+		ERROR(".toc constant out of bounds for %s + %lx",
+		      rela->sym->name, rela->addend);
+
+	memcpy(&val, sec->data->d_buf + rela->addend, sizeof(val));
+	return val;
+}
+
+/*
  * Mapping symbols are used to mark and label the transitions between code and
  * data in elf files. They begin with a "$" dollar symbol. Don't correlate them
  * as they often all have the same name either "$x" to mark the start of code
@@ -543,16 +567,12 @@ static bool rela_equal(struct rela *rela1, struct rela *rela2)
 		 * 0000000000000514  0000008800000032 R_PPC64_TOC16_HA       0000000000000000 .toc + 150
 		 * 000000000000051c  0000008800000040 R_PPC64_TOC16_LO_DS    0000000000000000 .toc + 150
 		 */
-		memcpy(&toc_data1, rela1->sym->sec->data->d_buf + rela1->addend, sizeof(toc_data1));
-		if (!toc_data1)
-			ERROR(".toc entry not found %s + %lx", rela1->sym->name, rela1->addend);
+		toc_data1 = read_toc_constant(rela1);
 	}
 
 	rela_toc2 = toc_rela(rela2);
 	if (!rela_toc2) {
-		memcpy(&toc_data2, rela2->sym->sec->data->d_buf + rela2->addend, sizeof(toc_data2));
-		if (!toc_data2)
-			ERROR(".toc entry not found %s + %lx", rela2->sym->name, rela2->addend);
+		toc_data2 = read_toc_constant(rela2);
 	}
 
 	if (!rela_toc1 && !rela_toc2)
@@ -2162,6 +2182,7 @@ static void kpatch_migrate_included_elements(struct kpatch_elf *kelf, struct kpa
 		ERROR("malloc");
 	memset(out, 0, sizeof(*out));
 	out->arch = kelf->arch;
+	out->ei_data = kelf->ei_data;
 	out->has_pfe = kelf->has_pfe;
 	out->pfe_ordered = kelf->pfe_ordered;
 	INIT_LIST_HEAD(&out->sections);
@@ -3444,10 +3465,10 @@ static void kpatch_create_patches_sections(struct kpatch_elf *kelf,
 				   GELF_ST_INFO(sym->bind, sym->type);
 
 		/* add entry in text section */
-		funcs[index].old_addr = symbol.addr;
-		funcs[index].old_size = symbol.size;
-		funcs[index].new_size = sym->sym.st_size;
-		funcs[index].sympos = symbol.sympos;
+		KELF_SET_FIELD(kelf, funcs[index].old_addr, symbol.addr);
+		KELF_SET_FIELD(kelf, funcs[index].old_size, symbol.size);
+		KELF_SET_FIELD(kelf, funcs[index].new_size, sym->sym.st_size);
+		KELF_SET_FIELD(kelf, funcs[index].sympos, symbol.sympos);
 
 		/*
 		 * Add a relocation that will populate the
@@ -3502,7 +3523,39 @@ static bool is_expoline(struct kpatch_elf *kelf, char *name)
 	return kelf->arch == S390 && !strncmp(name, "__s390_indirect_jump_r", 22);
 }
 
-static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
+/*
+ * s390 materializes a symbol's address in code with a RIL-format 'larl'
+ * (load address relative long) instruction, which shares its relocation
+ * types (R_390_PC32DBL / R_390_PLT32DBL) with the 'brasl' call
+ * instruction.  Only the address-take ('larl') is a function pointer; a
+ * call ('brasl') must stay module-local.  Distinguish them by opcode:
+ * both are 6-byte RIL instructions whose first byte is 0xc0 and whose
+ * operation is selected by the low nibble of the second byte (larl =
+ * 0x0, brasl = 0x5).  The relocation points at the 32-bit immediate
+ * field, two bytes into the instruction (hence the addend of 2).
+ */
+static bool s390_rela_is_larl(const struct section *relasec,
+			      const struct rela *rela)
+{
+	const unsigned char *insn;
+
+	/*
+	 * The instruction spans [offset-2, offset+3]; require the whole
+	 * 6-byte 'larl' to lie within the section.  The (size_t) cast keeps
+	 * the addition from wrapping when offset is near UINT_MAX.
+	 */
+	if (rela->offset < 2 || !relasec->base || !relasec->base->data ||
+	    !relasec->base->data->d_buf ||
+	    (size_t)rela->offset + 4 > relasec->base->data->d_size)
+		return false;
+
+	insn = (const unsigned char *)relasec->base->data->d_buf +
+	       rela->offset - 2;
+	return insn[0] == 0xc0 && (insn[1] & 0x0f) == 0x0;
+}
+
+static int function_ptr_rela(const struct section *relasec,
+			     const struct rela *rela, struct kpatch_elf *kelf)
 {
 	const struct rela *rela_toc = toc_rela(rela);
 	bool funcptr = false;
@@ -3510,17 +3563,116 @@ static int function_ptr_rela(const struct rela *rela, struct kpatch_elf *kelf)
 	if (rela_toc && rela_toc->sym->type == STT_FUNC && !rela_toc->sym->parent) {
 		switch (kelf->arch) {
 		case X86_64:
-			if (rela_toc->addend == (int)rela_toc->sym->sym.st_value &&
-			    rela->type == R_X86_64_32S)
+			/*
+			 * kpatch_replace_sections_syms() made the addend
+			 * relative to the function symbol, so addend 0 is the
+			 * function entry.  st_value is not 0 when the function
+			 * has __pfx_ padding or is not first in its section.
+			 *
+			 * An in-code address-take is an absolute R_X86_64_32S
+			 * (mcmodel=kernel); a stored function pointer is an
+			 * absolute R_X86_64_64.
+			 */
+			if (rela_toc->addend == 0 &&
+			    (rela->type == R_X86_64_32S || rela->type == R_X86_64_64))
 				funcptr = true;
 			break;
 		case PPC64:
-			if (rela_toc->addend == (int)rela_toc->sym->sym.st_value &&
-			    (rela->type == R_PPC64_TOC16_HA || rela->type == R_PPC64_TOC16_LO_DS))
+			/*
+			 * Small/medium code model: the pointer is a TOC-relative
+			 * R_PPC64_TOC16_HA/_LO_DS pair.  Large code model: the
+			 * pointer is an absolute R_PPC64_ADDR64.  In both cases
+			 * kpatch_replace_sections_syms() already made the addend
+			 * relative to the function symbol, so the function entry
+			 * has addend 0.
+			 *
+			 * The addend 0 test is what distinguishes an address-take
+			 * from a direct call: a local call is an R_PPC64_REL24
+			 * (never matched here), and these data/TOC forms with a
+			 * non-zero addend point into the middle of the function.
+			 */
+			if (rela_toc->addend == 0 &&
+			    (rela->type == R_PPC64_TOC16_HA ||
+			     rela->type == R_PPC64_TOC16_LO_DS ||
+			     rela->type == R_PPC64_ADDR64))
+				funcptr = true;
+			break;
+		case AARCH64:
+			/*
+			 * A stored function pointer is an absolute
+			 * R_AARCH64_ABS64.  kpatch_replace_sections_syms() made
+			 * the addend relative to the function symbol, so the
+			 * function entry has addend 0 even with the
+			 * -fpatchable-function-entry=N,M padding (M NOPs before
+			 * the entry, e.g. 8 bytes for arm64).
+			 *
+			 * An in-code address-take is an adrp+add pair
+			 * (R_AARCH64_ADR_PREL_PG_HI21 + R_AARCH64_ADD_ABS_LO12_NC),
+			 * both relative to the function symbol (addend 0).  These
+			 * types are distinct from the call relocation
+			 * (R_AARCH64_CALL26), so matching them does not catch
+			 * calls.  Both relocations of the pair are converted.
+			 */
+			if ((rela->type == R_AARCH64_ABS64 ||
+			     rela->type == R_AARCH64_ADR_PREL_PG_HI21 ||
+			     rela->type == R_AARCH64_ADD_ABS_LO12_NC) &&
+			    rela_toc->addend == 0)
+				funcptr = true;
+			break;
+		case LOONGARCH64:
+			/*
+			 * A stored function pointer is an absolute R_LARCH_64.
+			 * loongarch does not use -fpatchable-function-entry
+			 * padding, so st_value is normally 0, but as on the
+			 * other arches the addend has been made relative to the
+			 * function symbol, so the entry is addend 0 regardless.
+			 *
+			 * An in-code address-take of a locally-defined function
+			 * is a pcalau12i+addi pair (R_LARCH_PCALA_HI20 +
+			 * R_LARCH_PCALA_LO12), both relative to the function
+			 * symbol (addend 0).  These types are distinct from the
+			 * call relocation (R_LARCH_B26), so matching them does
+			 * not catch calls.  Both relocations of the pair are
+			 * converted.
+			 *
+			 * Under -fPIC (which kpatch-build uses on loongarch) the
+			 * address of a globally-visible function is taken via the
+			 * GOT instead, as a pcalau12i+ld pair (R_LARCH_GOT_PC_HI20
+			 * + R_LARCH_GOT_PC_LO12), also addend 0.  The kernel's
+			 * module loader sizes the .got for these from the
+			 * .klp.rela sections, so converting them is safe.
+			 */
+			if ((rela->type == R_LARCH_64 ||
+			     rela->type == R_LARCH_PCALA_HI20 ||
+			     rela->type == R_LARCH_PCALA_LO12 ||
+			     rela->type == R_LARCH_GOT_PC_HI20 ||
+			     rela->type == R_LARCH_GOT_PC_LO12) &&
+			    rela_toc->addend == 0)
 				funcptr = true;
 			break;
 		case S390:
-			if (rela->type == R_390_GOTENT)
+			/*
+			 * s390 uses R_390_GOTENT for GOT-based *data* access; a
+			 * stored function pointer is an absolute R_390_64 (often
+			 * via a literal pool).  kpatch_replace_sections_syms()
+			 * made the addend relative to the function symbol, so the
+			 * function entry has addend 0.
+			 *
+			 * An in-code address-take is a 'larl' instruction with a
+			 * PC-relative R_390_PC32DBL / R_390_PLT32DBL relocation.
+			 * These types are shared with the 'brasl' call
+			 * instruction, so decode the opcode to convert only the
+			 * address-take, not the call.  The relocation points at
+			 * the immediate field two bytes into the instruction, so
+			 * the function entry has addend 2.
+			 */
+			if (rela->type == R_390_GOTENT ||
+			    (rela->type == R_390_64 && rela_toc->addend == 0))
+				funcptr = true;
+			else if ((rela->type == R_390_PC32DBL ||
+				  rela->type == R_390_PLT32DBL) &&
+				 rela_toc->addend == 2 &&
+				 s390_rela_is_larl(relasec, rela))
 				funcptr = true;
 			break;
 		default:
@@ -3585,6 +3737,14 @@ static bool need_klp_reloc(struct kpatch_elf *kelf, struct lookup_table *table,
 
 	if (rela->sym->sec) {
 		/*
+		 * .kpatch.* metadata (e.g. .kpatch.force) stores addresses
+		 * matched against func->new_addr, so keep these as normal
+		 * relocations rather than klp relocs.
+		 */
+		if (!strncmp(relasec->name, ".rela.kpatch.", 13))
+			return false;
+
+		/*
 		 * Internal symbols usually don't need klp relocations, because
 		 * they live in the patch module and can be relocated normally.
 		 *
@@ -3597,7 +3757,7 @@ static bool need_klp_reloc(struct kpatch_elf *kelf, struct lookup_table *table,
 		 * is called asynchronously after the patch module has been
 		 * unloaded.
 		 */
-		if (!function_ptr_rela(rela, kelf))
+		if (!function_ptr_rela(relasec, rela, kelf))
 			return false;
 
 		/*
@@ -4001,7 +4161,6 @@ static void kpatch_create_ftrace_callsite_sections(struct kpatch_elf *kelf)
 	struct symbol *sym, *rela_sym;
 	struct rela *rela;
 	void **funcs;
-	unsigned long insn_offset = 0;
 	unsigned int rela_offset;
 
 	nr = 0;
@@ -4020,6 +4179,8 @@ static void kpatch_create_ftrace_callsite_sections(struct kpatch_elf *kelf)
 	/* populate sections */
 	index = 0;
 	list_for_each_entry(sym, &kelf->symbols, list) {
+		unsigned long insn_offset = 0;
+
 		if (sym->type != STT_FUNC || sym->status == SAME)
 			continue;
 
