@@ -1,0 +1,55 @@
+#!/bin/bash
+
+set -o errexit
+
+mod="livepatch_function_ptrs"
+errs=0
+
+log_fail() {
+	echo "FAIL: $*" >&2
+	errs=$((errs + 1))
+}
+
+# Strip leading 0x and lowercase so %px and kallsyms addresses match.
+norm() {
+	local x="${1#0x}"
+	echo "${x,,}"
+}
+
+# Look up a vmlinux symbol address from /proc/kallsyms.
+ksym_vmlinux() {
+	awk -v n="$1" 'NF==3 && $3==n {print $1; exit}' /proc/kallsyms
+}
+
+# Look up a module-scoped symbol address from /proc/kallsyms.
+ksym_module() {
+	awk -v n="$1" -v m="[$2]" 'NF>=4 && $3==n && $4==m {print $1; exit}' /proc/kallsyms
+}
+
+orig_show="$(norm "$(ksym_vmlinux uptime_proc_show)")"
+mod_new_incode="$(norm "$(ksym_module kpatch_fp_new_incode "$mod")")"
+mod_new_data="$(norm "$(ksym_module kpatch_fp_new_data "$mod")")"
+
+[[ -n "$orig_show" && ! "$orig_show" =~ ^0+$ ]] ||
+	log_fail "missing vmlinux uptime_proc_show in /proc/kallsyms"
+[[ -n "$mod_new_incode" ]] ||
+	log_fail "missing $mod kpatch_fp_new_incode in /proc/kallsyms"
+[[ -n "$mod_new_data" ]] ||
+	log_fail "missing $mod kpatch_fp_new_data in /proc/kallsyms"
+
+declare -A got=()
+while read -r tag kv; do
+	[[ "$tag" == "KPATCH_FP" ]] || continue
+	got["${kv%%=*}"]="$(norm "${kv#*=}")"
+done < /proc/uptime
+
+[[ "${got[incode_patched]:-}" == "$orig_show" ]] ||
+	log_fail "incode_patched=${got[incode_patched]:-<missing>} expected vmlinux $orig_show"
+[[ "${got[data_patched]:-}" == "$orig_show" ]] ||
+	log_fail "data_patched=${got[data_patched]:-<missing>} expected vmlinux $orig_show"
+[[ "${got[incode_new]:-}" == "$mod_new_incode" ]] ||
+	log_fail "incode_new=${got[incode_new]:-<missing>} expected module $mod_new_incode"
+[[ "${got[data_new]:-}" == "$mod_new_data" ]] ||
+	log_fail "data_new=${got[data_new]:-<missing>} expected module $mod_new_data"
+
+(( errs == 0 ))
