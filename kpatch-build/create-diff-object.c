@@ -3606,6 +3606,14 @@ static bool need_klp_reloc(struct kpatch_elf *kelf, struct lookup_table *table,
 
 	if (rela->sym->sec) {
 		/*
+		 * .kpatch.* metadata (e.g. .kpatch.force) stores addresses
+		 * matched against func->new_addr, so keep these as normal
+		 * relocations rather than klp relocs.
+		 */
+		if (!strncmp(relasec->name, ".rela.kpatch.", 13))
+			return false;
+
+		/*
 		 * Internal symbols usually don't need klp relocations, because
 		 * they live in the patch module and can be relocated normally.
 		 *
