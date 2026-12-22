@@ -1573,14 +1573,21 @@ if [[ -z "$USERSRCDIR" ]] && [[ "$DISTRO" = ubuntu ]]; then
 fi
 
 cd "$TEMPDIR/output" || die
+# Native builds keep using GNU ld for this relocatable link.
+# Cross builds use the same linker as the kernel, except LLVM
+# TARGET_ARCH crosses with no CROSS_COMPILE need host ld.lld.
+if [[ "$ARCH" == "$TARGET_ARCH" ]]; then
+	KPATCH_LD="$LD"
+elif [[ -n "$CONFIG_LD_IS_LLD" ]]; then
+	KPATCH_LD="$LLD"
+elif [[ -n "$CROSS_COMPILE" ]]; then
+	KPATCH_LD="$LD"
+else
+	KPATCH_LD="ld.lld"
+fi
 # $KPATCH_LDFLAGS and result of find used as list, no quotes.
 # shellcheck disable=SC2086,SC2046
-if [[ "$ARCH" != "$TARGET_ARCH" ]]; then
-	# if cross compiling, use LLD to link
-	"$LLD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
-else
-	"$LD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
-fi
+"$KPATCH_LD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
 
 if [[ "$USE_KLP" -eq 1 ]]; then
 	cp -f "$TEMPDIR"/patch/tmp_output.o "$TEMPDIR"/patch/output.o || die
