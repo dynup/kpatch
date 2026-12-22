@@ -303,14 +303,52 @@ find_dirs() {
 		TOOLSDIR="$SCRIPTDIR"
 		DATADIR="$(readlink -f "$SCRIPTDIR/../kmod")"
 		PLUGINDIR="$(readlink -f "$SCRIPTDIR/gcc-plugins")"
+		PLUGINSRCDIR="$PLUGINDIR"
 	elif [[ -e "$SCRIPTDIR/../libexec/kpatch/create-diff-object" ]]; then
 		# installation path
 		TOOLSDIR="$(readlink -f "$SCRIPTDIR/../libexec/kpatch")"
 		DATADIR="$(readlink -f "$SCRIPTDIR/../share/kpatch")"
 		PLUGINDIR="$TOOLSDIR"
+		PLUGINSRCDIR="$TOOLSDIR/gcc-plugins"
 	else
 		return 1
 	fi
+}
+
+# The ppc64le gcc plugin is a host .so loaded by $GCC.  Native builds use
+# the plugin installed with kpatch.  Cross builds, or a missing plugin,
+# are compiled with the host C++ compiler against $GCC's plugin headers.
+ensure_ppc64le_plugin() {
+	local plugindir hostcxx
+
+	if [[ "$ARCH" = "$TARGET_ARCH" && -e "$PLUGINDIR/ppc64le-plugin.so" ]]; then
+		PPC64LE_PLUGIN="$PLUGINDIR/ppc64le-plugin.so"
+		return 0
+	fi
+
+	if [[ -e "$PLUGINSRCDIR/ppc64le-plugin.c" ]]; then
+		hostcxx="${HOSTCXX:-g++}"
+		command -v "$hostcxx" >/dev/null || \
+			die "$hostcxx is required to build the ppc64le gcc plugin"
+		plugindir="$("$GCC" -print-file-name=plugin)"
+		[[ -d "$plugindir/include" ]] || \
+			die "gcc plugin headers not found for $GCC; install the matching gcc plugin development package"
+		PPC64LE_PLUGIN="$TEMPDIR/ppc64le-plugin.so"
+		# Keep these flags aligned with kpatch-build/Makefile PLUGIN_CFLAGS.
+		"$hostcxx" -shared -fPIC -fno-rtti -O2 -Wall -Werror -D_GNU_SOURCE -g \
+			-I"$plugindir/include" -I"$PLUGINSRCDIR" \
+			"$PLUGINSRCDIR/ppc64le-plugin.c" -o "$PPC64LE_PLUGIN" 2>&1 | logger || \
+			die "failed to build ppc64le gcc plugin"
+		return 0
+	fi
+
+	if [[ "$ARCH" != "$TARGET_ARCH" ]]; then
+		die "ppc64le gcc plugin source not found at $PLUGINSRCDIR/ppc64le-plugin.c"
+	fi
+
+	[[ -e "$PLUGINDIR/ppc64le-plugin.so" ]] || \
+		die "ppc64le gcc plugin not found at $PLUGINDIR/ppc64le-plugin.so"
+	PPC64LE_PLUGIN="$PLUGINDIR/ppc64le-plugin.so"
 }
 
 find_core_symvers() {
@@ -363,7 +401,7 @@ gcc_version_check() {
 		return 1
 	fi
 
-	if [[ "$ARCH" = "loongarch64" ]]; then
+	if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 		cc_option_check "$GCC" "-mno-direct-extern-access" || \
 			die "gcc version ($gccver) doesn't support -mno-direct-extern-access"
 	fi
@@ -398,7 +436,7 @@ clang_version_check() {
 	clangver=$("$CLANG" --version | grep -m 1 -Eo 'clang version [0-9.]+')
 	kclangver="$(clang_version_from_file "$target")"
 
-	if [[ "$ARCH" = "loongarch64" ]]; then
+	if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 		cc_option_check "$CLANG" "-fno-direct-access-external-data" || \
 			die "clang version ($clangver) doesn't support -fno-direct-access-external-data"
 	fi
@@ -1234,7 +1272,7 @@ trace_on
 	die "openEuler kernel doesn't have 'CONFIG_LIVEPATCH_PER_TASK_CONSISTENCY' enabled"
 
 [[ -z "$CONFIG_DEBUG_INFO" ]] && die "kernel doesn't have 'CONFIG_DEBUG_INFO' enabled"
-[[ "$ARCH" = "s390x" ]] && [[ -z "$CONFIG_EXPOLINE_EXTERN" ]] && [[ -n "$CONFIG_EXPOLINE" ]] && die "kernel doesn't have 'CONFIG_EXPOLINE_EXTERN' enabled"
+[[ "$TARGET_ARCH" = "s390x" ]] && [[ -z "$CONFIG_EXPOLINE_EXTERN" ]] && [[ -n "$CONFIG_EXPOLINE" ]] && die "kernel doesn't have 'CONFIG_EXPOLINE_EXTERN' enabled"
 
 # Build variables - Set some defaults, then adjust features
 # according to .config and kernel version
@@ -1325,17 +1363,18 @@ cp -LR "$DATADIR/patch" "$TEMPDIR" || die
 chmod -R u+rw "$TEMPDIR" || die
 
 declare -a ARCH_MAKEVARS
-if [[ "$ARCH" = "ppc64le" ]]; then
-	ARCH_KCFLAGS="-mcmodel=large -fplugin=$PLUGINDIR/ppc64le-plugin.so"
+if [[ "$TARGET_ARCH" = "ppc64le" ]]; then
+	ensure_ppc64le_plugin
+	ARCH_KCFLAGS="-mcmodel=large -fplugin=$PPC64LE_PLUGIN"
 fi
 
-if [[ "$ARCH" = "s390x" ]]; then
+if [[ "$TARGET_ARCH" = "s390x" ]]; then
 	ARCH_KCFLAGS="-fno-section-anchors"
 	use_s390_no_pic_data_is_text_relative_flag && ARCH_KCFLAGS+=" -mno-pic-data-is-text-relative"
 	! kernel_version_gte 6.10.0 && ARCH_KCFLAGS+=" -fPIE"
 fi
 
-if [[ "$ARCH" = "loongarch64" ]]; then
+if [[ "$TARGET_ARCH" = "loongarch64" ]]; then
 	ARCH_KCFLAGS="-fPIC"
 	if [[ -n "$CONFIG_CC_IS_CLANG" ]]; then
 		ARCH_MAKEVARS+=("KBUILD_CFLAGS_KERNEL+=-fno-direct-access-external-data")
@@ -1519,7 +1558,7 @@ for i in $FILES; do
 		fi
 
 		"$READELF" -s --wide "$KOBJFILE_PATH" > "$SYMTAB"
-		if [[ "$ARCH" = "ppc64le" ]]; then
+		if [[ "$TARGET_ARCH" = "ppc64le" ]]; then
 			sed -ri 's/\s+\[<localentry>: 8\]//' "$SYMTAB"
 		fi
 
@@ -1573,14 +1612,21 @@ if [[ -z "$USERSRCDIR" ]] && [[ "$DISTRO" = ubuntu ]]; then
 fi
 
 cd "$TEMPDIR/output" || die
+# Native builds keep using GNU ld for this relocatable link.
+# Cross builds use the same linker as the kernel, except LLVM
+# TARGET_ARCH crosses with no CROSS_COMPILE need host ld.lld.
+if [[ "$ARCH" == "$TARGET_ARCH" ]]; then
+	KPATCH_LD="$LD"
+elif [[ -n "$CONFIG_LD_IS_LLD" ]]; then
+	KPATCH_LD="$LLD"
+elif [[ -n "$CROSS_COMPILE" ]]; then
+	KPATCH_LD="$LD"
+else
+	KPATCH_LD="ld.lld"
+fi
 # $KPATCH_LDFLAGS and result of find used as list, no quotes.
 # shellcheck disable=SC2086,SC2046
-if [[ "$ARCH" != "$TARGET_ARCH" ]]; then
-	# if cross compiling, use LLD to link
-	"$LLD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
-else
-	"$LD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
-fi
+"$KPATCH_LD" -r $KPATCH_LDFLAGS -o ../patch/tmp_output.o $(find . -name "*.o") 2>&1 | logger || die
 
 if [[ "$USE_KLP" -eq 1 ]]; then
 	cp -f "$TEMPDIR"/patch/tmp_output.o "$TEMPDIR"/patch/output.o || die
