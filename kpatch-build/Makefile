@@ -8,6 +8,10 @@ TARGETS = create-diff-object create-klp-module create-kpatch-module
 SOURCES = create-diff-object.c kpatch-elf.c \
 		  create-klp-module.c \
 		  create-kpatch-module.c lookup.c
+PLUGIN_SRCS = gcc-plugins/ppc64le-plugin.c \
+	      gcc-plugins/gcc-common.h \
+	      gcc-plugins/gcc-generate-rtl-pass.h
+HOSTCXX ?= g++
 
 SOURCES += insn/insn.c insn/inat.c
 INSN     = insn/insn.o insn/inat.o
@@ -35,11 +39,13 @@ create-klp-module: create-klp-module.o kpatch-elf.o $(INSN)
 create-kpatch-module: create-kpatch-module.o kpatch-elf.o $(INSN)
 
 $(PLUGIN): gcc-plugins/ppc64le-plugin.c
-	g++ $(PLUGIN_CFLAGS) $< -o $@
+	$(HOSTCXX) $(PLUGIN_CFLAGS) $< -o $@
 
 install: all
 	$(INSTALL) -d $(LIBEXECDIR)
 	$(INSTALL) $(TARGETS) kpatch-cc $(LIBEXECDIR)
+	$(INSTALL) -d $(LIBEXECDIR)/gcc-plugins
+	$(INSTALL) -m 644 $(PLUGIN_SRCS) $(LIBEXECDIR)/gcc-plugins
 	$(INSTALL) -d $(BINDIR)
 	$(INSTALL) kpatch-build $(BINDIR)
 

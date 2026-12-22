@@ -303,14 +303,52 @@ find_dirs() {
 		TOOLSDIR="$SCRIPTDIR"
 		DATADIR="$(readlink -f "$SCRIPTDIR/../kmod")"
 		PLUGINDIR="$(readlink -f "$SCRIPTDIR/gcc-plugins")"
+		PLUGINSRCDIR="$PLUGINDIR"
 	elif [[ -e "$SCRIPTDIR/../libexec/kpatch/create-diff-object" ]]; then
 		# installation path
 		TOOLSDIR="$(readlink -f "$SCRIPTDIR/../libexec/kpatch")"
 		DATADIR="$(readlink -f "$SCRIPTDIR/../share/kpatch")"
 		PLUGINDIR="$TOOLSDIR"
+		PLUGINSRCDIR="$TOOLSDIR/gcc-plugins"
 	else
 		return 1
 	fi
+}
+
+# The ppc64le gcc plugin is a host .so loaded by $GCC.  Native builds use
+# the plugin installed with kpatch.  Cross builds, or a missing plugin,
+# are compiled with the host C++ compiler against $GCC's plugin headers.
+ensure_ppc64le_plugin() {
+	local plugindir hostcxx
+
+	if [[ "$ARCH" = "$TARGET_ARCH" && -e "$PLUGINDIR/ppc64le-plugin.so" ]]; then
+		PPC64LE_PLUGIN="$PLUGINDIR/ppc64le-plugin.so"
+		return 0
+	fi
+
+	if [[ -e "$PLUGINSRCDIR/ppc64le-plugin.c" ]]; then
+		hostcxx="${HOSTCXX:-g++}"
+		command -v "$hostcxx" >/dev/null || \
+			die "$hostcxx is required to build the ppc64le gcc plugin"
+		plugindir="$("$GCC" -print-file-name=plugin)"
+		[[ -d "$plugindir/include" ]] || \
+			die "gcc plugin headers not found for $GCC; install the matching gcc plugin development package"
+		PPC64LE_PLUGIN="$TEMPDIR/ppc64le-plugin.so"
+		# Keep these flags aligned with kpatch-build/Makefile PLUGIN_CFLAGS.
+		"$hostcxx" -shared -fPIC -fno-rtti -O2 -Wall -Werror -D_GNU_SOURCE -g \
+			-I"$plugindir/include" -I"$PLUGINSRCDIR" \
+			"$PLUGINSRCDIR/ppc64le-plugin.c" -o "$PPC64LE_PLUGIN" 2>&1 | logger || \
+			die "failed to build ppc64le gcc plugin"
+		return 0
+	fi
+
+	if [[ "$ARCH" != "$TARGET_ARCH" ]]; then
+		die "ppc64le gcc plugin source not found at $PLUGINSRCDIR/ppc64le-plugin.c"
+	fi
+
+	[[ -e "$PLUGINDIR/ppc64le-plugin.so" ]] || \
+		die "ppc64le gcc plugin not found at $PLUGINDIR/ppc64le-plugin.so"
+	PPC64LE_PLUGIN="$PLUGINDIR/ppc64le-plugin.so"
 }
 
 find_core_symvers() {
@@ -1326,7 +1364,8 @@ chmod -R u+rw "$TEMPDIR" || die
 
 declare -a ARCH_MAKEVARS
 if [[ "$TARGET_ARCH" = "ppc64le" ]]; then
-	ARCH_KCFLAGS="-mcmodel=large -fplugin=$PLUGINDIR/ppc64le-plugin.so"
+	ensure_ppc64le_plugin
+	ARCH_KCFLAGS="-mcmodel=large -fplugin=$PPC64LE_PLUGIN"
 fi
 
 if [[ "$TARGET_ARCH" = "s390x" ]]; then
