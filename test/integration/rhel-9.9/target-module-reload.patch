@@ -1,0 +1,25 @@
+diff -Nupr src.orig/fs/xfs/xfs_sysfs.c src/fs/xfs/xfs_sysfs.c
+--- src.orig/fs/xfs/xfs_sysfs.c
++++ src/fs/xfs/xfs_sysfs.c
+@@ -344,14 +344,21 @@ to_xstats(struct kobject *kobject)
+ 	return container_of(kobj, struct xstats, xs_kobj);
+ }
+
++__attribute__((optimize("-fno-optimize-sibling-calls")))
+ STATIC ssize_t
+ stats_show(
+ 	struct kobject	*kobject,
+ 	char		*buf)
+ {
+ 	struct xstats	*stats = to_xstats(kobject);
++	ssize_t		len;
+
+-	return xfs_stats_format(stats->xs_stats, buf);
++	pr_info("kpatch: stats_show patched\n");
++
++	len = xfs_stats_format(stats->xs_stats, buf);
++	len += sysfs_emit_at(buf, len, "kpatch-target-module-reload\n");
++
++	return len;
+ }
+ XFS_SYSFS_ATTR_RO(stats);

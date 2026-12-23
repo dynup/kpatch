@@ -1,0 +1,21 @@
+#!/bin/bash
+
+set -o errexit
+
+# The xfs module can't be unloaded while any XFS filesystem is mounted
+if findmnt -t xfs >/dev/null; then
+	echo "XFS filesystem(s) mounted, can't reload the xfs module:" >&2
+	findmnt -t xfs >&2
+	exit 1
+fi
+
+# 1. Initial load & check
+sudo modprobe xfs
+grep -q kpatch-target-module-reload /sys/fs/xfs/stats/stats
+
+# 2. Target module reload
+sudo modprobe -r xfs
+
+# 3. Final load & check
+sudo modprobe xfs
+grep -q kpatch-target-module-reload /sys/fs/xfs/stats/stats
