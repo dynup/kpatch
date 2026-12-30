@@ -1380,6 +1380,14 @@ else
 	MAKEVARS+=("LD=${KPATCH_CC_PREFIX}${LD}")
 fi
 
+if [[ "$DISTRO" = ubuntu ]] && [[ -z "$OOT_MODULE" ]]; then
+	# Ubuntu builds its kernels with CONFIG_DEBUG_SECTION_MISMATCH=y on the
+	# make command line (debian/rules.d/0-common-vars.mk), which adds
+	# -fno-inline-functions-called-once.  Without it, the original objects
+	# do not match the distribution vmlinux.
+	MAKEVARS+=("CONFIG_DEBUG_SECTION_MISMATCH=y")
+fi
+
 if [[ "$ARCH" != "$TARGET_ARCH" ]]; then
 	KARCH=$(kernel_src_arch "$TARGET_ARCH")
 	MAKEVARS+=("ARCH=$KARCH")
